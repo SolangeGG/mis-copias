@@ -117,6 +117,9 @@ tr.low td:first-child{box-shadow:inset 3px 0 0 var(--warn)} tr.out td:first-chil
 .stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;padding:14px 16px;border-bottom:1px solid var(--line)}
 .stat{display:flex;flex-direction:column;gap:2px}
 .stat .v{font-family:var(--display);font-weight:800;font-size:24px;font-variant-numeric:tabular-nums;line-height:1.15}
+.vrange{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap}
+.vrange input{width:auto}
+#vMode button{padding:6px 12px;font-size:13px}
 .sales{list-style:none;margin:0;padding:0}
 .sales li{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px 14px;padding:12px 16px;border-bottom:1px solid var(--line)}
 .sales li:last-child{border-bottom:0}
@@ -324,13 +327,15 @@ img{max-width:100%}
   <section data-view="ventas" class="panel" hidden>
     <div class="panel-h"><h2>Ventas</h2>
       <div class="row-actions">
+        <div class="seg" id="vMode"><button type="button" data-m="dia" aria-pressed="true">Un día</button><button type="button" data-m="periodo" aria-pressed="false">Período</button></div>
         <input type="date" id="vDate" aria-label="Día">
+        <span id="vRange" class="vrange" hidden><input type="date" id="vFrom" aria-label="Desde"><span class="dim">al</span><input type="date" id="vTo" aria-label="Hasta"></span>
         <button class="owner-only" id="btnExportVentas" hidden>Exportar CSV</button>
       </div>
     </div>
     <div class="stats" id="vStats"></div>
     <ul class="sales" id="salesList"></ul>
-    <div class="empty" id="emptySales" hidden>No hay ventas registradas este día.</div>
+    <div class="empty" id="emptySales" hidden>No hay ventas registradas en estas fechas.</div>
   </section>
 
   <!-- FIADOS -->
@@ -575,11 +580,30 @@ const CONFIG = {
   const mapV = v => ({...v, fecha:ms(v.fecha), total:Number(v.total), medioPago:v.medio_pago, fechaPago:ms(v.fecha_pago), cobradoPor:v.cobrado_por, compTipo:v.comp_tipo});
   function dayRange(v){ const [y,m,d]=v.split("-").map(Number); const a=new Date(y,m-1,d).getTime(); return [a,a+86400000]; }
   function todayStr(){ const d=new Date(); return d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0"); }
-  $("vDate").value=todayStr();
-  $("vDate").addEventListener("change",async()=>{ await loadVentas(); renderSales(); });
-  async function loadVentas(){ const [a,b]=dayRange($("vDate").value||todayStr());
-    const {data}=await sb.from("ventas").select("*").gte("fecha",new Date(a).toISOString()).lt("fecha",new Date(b).toISOString()).order("fecha",{ascending:false}).limit(1000);
-    if(data) ventas=data.map(mapV); }
+  let vMode="dia";
+  const isoDay = t => { const d=new Date(t); return d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0"); };
+  $("vDate").value=todayStr(); $("vTo").value=todayStr(); $("vFrom").value=isoDay(Date.now()-30*86400000);
+  function selRange(){
+    if(vMode==="dia") return dayRange($("vDate").value||todayStr());
+    let f=$("vFrom").value||todayStr(), t=$("vTo").value||todayStr(); if(f>t) [f,t]=[t,f];
+    return [dayRange(f)[0], dayRange(t)[1]];
+  }
+  function rangeLabel(){
+    if(vMode==="dia") return "del día";
+    let f=$("vFrom").value||todayStr(), t=$("vTo").value||todayStr(); if(f>t) [f,t]=[t,f];
+    const fx=s=>{ const [y,m,d]=s.split("-"); return `${d}/${m}/${y.slice(2)}`; };
+    return `del ${fx(f)} al ${fx(t)}`;
+  }
+  $("vMode").addEventListener("click",async e=>{ const b=e.target.closest("button[data-m]"); if(!b) return; vMode=b.dataset.m;
+    $("vMode").querySelectorAll("button").forEach(x=>x.setAttribute("aria-pressed",x===b));
+    $("vDate").hidden = vMode!=="dia"; $("vRange").hidden = vMode==="dia";
+    await loadVentas(); renderSales(); });
+  ["vDate","vFrom","vTo"].forEach(id=>$(id).addEventListener("change",async()=>{ await loadVentas(); renderSales(); }));
+  async function loadVentas(){ const [a,b]=selRange(); const all=[]; const PAGE=1000;
+    for(let from=0; from<50000; from+=PAGE){
+      const {data,error}=await sb.from("ventas").select("*").gte("fecha",new Date(a).toISOString()).lt("fecha",new Date(b).toISOString()).order("fecha",{ascending:false}).range(from,from+PAGE-1);
+      if(error||!data) break; all.push(...data); if(data.length<PAGE) break; }
+    ventas=all.map(mapV); }
   async function loadFiados(){ const {data}=await sb.from("ventas").select("*").eq("pago","fiado").order("fecha",{ascending:false}).limit(1000); if(data) fiados=data.map(mapV); }
 
   function renderAll(){ renderPos(); renderInv(); renderCart(); }
@@ -768,7 +792,7 @@ const CONFIG = {
   function renderSales(){
     const T=v=>Number(v.total)||0;
     const sum=f=>ventas.filter(f).reduce((a,v)=>a+T(v),0);
-    const [da,dbb]=dayRange($("vDate").value||todayStr());
+    const [da,dbb]=selRange();
     const cobr=fiados.filter(v=>v.pagado&&v.fechaPago>=da&&v.fechaPago<dbb);
     const cobEf=cobr.filter(v=>v.medioPago==="efectivo").reduce((a,v)=>a+T(v),0);
     const cobTr=cobr.filter(v=>v.medioPago==="transferencia").reduce((a,v)=>a+T(v),0);
@@ -779,7 +803,7 @@ const CONFIG = {
     const byV={};
     ventas.filter(v=>v.pago!=="fiado").forEach(v=>byV[v.vendedora]=(byV[v.vendedora]||0)+T(v));
     cobr.forEach(v=>{ const n=v.cobradoPor||v.vendedora; byV[n]=(byV[n]||0)+T(v); });
-    $("vStats").innerHTML=`<div class="stat"><span class="k">Total cobrado del día</span><span class="v">${money(tot)}</span></div>
+    $("vStats").innerHTML=`<div class="stat"><span class="k">${vMode==="dia"?"Total cobrado del día":"Total cobrado"}</span><span class="v">${money(tot)}</span>${vMode==="periodo"?`<span class="dim">${rangeLabel()} · ${ventas.length} ${ventas.length===1?"venta":"ventas"}</span>`:""}</div>
       <div class="stat"><span class="k">Efectivo</span><span class="v">${money(ef)}</span>${cobEf?`<span class="dim">incluye ${money(cobEf)} de fiados</span>`:""}</div>
       <div class="stat"><span class="k">Transferencia</span><span class="v">${money(tr)}</span>${cobTr?`<span class="dim">incluye ${money(cobTr)} de fiados</span>`:""}${sinC?`<span class="nocomp" style="align-self:flex-start">⚠ ${sinC} sin comprobante</span>`:""}</div>
       <div class="stat"><span class="k">Fiado sin cobrar</span><span class="v" style="color:var(--warn)">${money(fiPend)}</span><span class="dim">no suma al total</span></div>
@@ -789,7 +813,7 @@ const CONFIG = {
     $("salesList").innerHTML=ventas.map(v=>{
       const items=(v.items||[]).map(i=>`${i.cantidad} × ${esc(i.nombre)}`).join(" · ");
       return `<li><div style="min-width:0;display:flex;flex-direction:column;gap:4px"><div class="sale-items">${items}${v.ejemplo?'<span class="pill ex">ejemplo</span>':""}</div>
-        <div class="sale-meta"><span>${hm(v.fecha)}</span>·<b style="color:var(--ink)">${esc(v.vendedora)}</b>·${v.pago==="fiado"?`<span class="pill fiado">Fiado · ${esc(v.cliente||"")}${v.pagado?" · cobrado":""}</span>`:`<span class="pill ${v.pago==="efectivo"?"cash":"tr"}">${v.pago==="efectivo"?"Efectivo":"Transferencia"}</span>`}
+        <div class="sale-meta"><span>${vMode==="periodo"?dmy(v.fecha)+" ":""}${hm(v.fecha)}</span>·<b style="color:var(--ink)">${esc(v.vendedora)}</b>·${v.pago==="fiado"?`<span class="pill fiado">Fiado · ${esc(v.cliente||"")}${v.pagado?" · cobrado":""}</span>`:`<span class="pill ${v.pago==="efectivo"?"cash":"tr"}">${v.pago==="efectivo"?"Efectivo":"Transferencia"}</span>`}
         ${isOwner?`<button class="ghost" data-void="${v.id}" style="padding:2px 8px">Anular</button>`:""}</div></div>
         <div class="sale-r"><b>${money(v.total)}</b>${compHtml(v)}</div></li>`;
     }).join("");
@@ -865,8 +889,8 @@ const CONFIG = {
   function save(name,rows){ const a=document.createElement("a"); a.href=URL.createObjectURL(new Blob([csv(rows)],{type:"text/csv"})); a.download=name; document.body.appendChild(a); a.click(); setTimeout(()=>{URL.revokeObjectURL(a.href); a.remove();},1000); }
   $("btnExportInv").onclick=()=>save(`inventario-${todayStr()}.csv`,[["Producto","Precio venta","Costo","Proveedor","Stock","Mínimo"],
     ...products.map(p=>[p.nombre,p.precio||0,costos[p.id]?.costo||"",costos[p.id]?.proveedor||"",qty(p.id),p.minimo||0])]);
-  $("btnExportVentas").onclick=()=>save(`ventas-${$("vDate").value}.csv`,[["Hora","Vendedora","Pago","Cliente (fiado)","Estado fiado","Productos","Total","Comprobante"],
-    ...ventas.map(v=>[hm(v.fecha),v.vendedora,v.pago,v.cliente||"",v.pago==="fiado"?(v.pagado?"Cobrado":"Pendiente"):"",(v.items||[]).map(i=>i.cantidad+" x "+i.nombre).join(", "),v.total,v.comprobante?"Sí":(v.pago==="transferencia"?"No":"")])]);
+  $("btnExportVentas").onclick=()=>save(vMode==="dia"?`ventas-${$("vDate").value}.csv`:`ventas-${$("vFrom").value}-al-${$("vTo").value}.csv`,[["Fecha","Hora","Vendedora","Pago","Cliente (fiado)","Estado fiado","Productos","Total","Comprobante"],
+    ...ventas.map(v=>[isoDay(v.fecha),hm(v.fecha),v.vendedora,v.pago,v.cliente||"",v.pago==="fiado"?(v.pagado?"Cobrado":"Pendiente"):"",(v.items||[]).map(i=>i.cantidad+" x "+i.nombre).join(", "),v.total,v.comprobante?"Sí":(v.pago==="transferencia"?"No":"")])]);
 
   // ---------- Cerrar diálogos ----------
   document.querySelectorAll(".sheet").forEach(s=>{ s.addEventListener("click",e=>{ if(e.target===s||e.target.closest("[data-close]")) s.hidden=true; }); });
